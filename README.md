@@ -145,3 +145,6 @@ This is a research and engineering project, not financial advice. Backtested per
 ## License
 
 MIT
+
+#quantforge
+![CI](https://github.com/TuShhar0007/quantforge/actions/workflows/ci.yml/badge.svg) 
