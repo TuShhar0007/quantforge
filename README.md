@@ -75,7 +75,7 @@ quantforge/
 ## Quickstart
 
 ```bash
-git clone https://github.com/<your-username>/quantforge.git
+git clone https://github.com/TuShhar0007/quantforge.git
 cd quantforge
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
