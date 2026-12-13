@@ -50,7 +50,9 @@ def validate_bars(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"missing required column(s): {', '.join(missing)}")
 
     if not isinstance(df.index, pd.DatetimeIndex):
-        raise ValueError(f"index must be a DatetimeIndex, got {type(df.index).__name__}")
+        raise ValueError(  # noqa: TRY004 - a bad index is a data problem, not a type bug
+            f"index must be a DatetimeIndex, got {type(df.index).__name__}"
+        )
 
     if df.empty:
         raise ValueError("bar data is empty")
