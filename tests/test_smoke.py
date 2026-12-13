@@ -1,5 +1,5 @@
-import quantforge
+import quantforge.data as data
 
 
 def test_version():
-    assert quantforge.__version__ == "0.0.1"
+    assert data.__version__ == "0.0.1"
