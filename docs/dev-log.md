@@ -74,3 +74,29 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - Day 5: Yahoo Finance loader with Parquet cache.
 - Day 6: `DataHandler` that never exposes future bars.
 - Day 7: first draft of `DESIGN.md`.
+
+## Day 4: CSV loader
+
+**Built**
+- `data/csv_loader.py` with `load_csv(path, symbol=None)`. It reads an OHLCV CSV, normalises headers to lowercase, takes the time column from `date`, `datetime` or `timestamp`, sorts by time, and passes the result through `validate_bars`.
+- 8 small fixture files under `tests/fixtures/` and 30 new tests (146 in total). Covered: clean files, Yahoo-style headers, unsorted rows, missing columns, bad dates, duplicate timestamps, an Excel byte-order mark, and unreadable files.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- Extra columns (such as `adj_close`) are kept, and headers are matched case-insensitively.
+- Exactly one date column is allowed. Two candidates (for example `date` and `timestamp`) is an error rather than a guess.
+- Mixed timezones in one file are rejected. pandas 2 and 3 handle them differently, so the loader checks the parsed dtype explicitly instead of relying on library behaviour.
+- Error messages start with the file path, so a bad file in a batch is easy to find.
+- The symbol is stored in `df.attrs["symbol"]` (default: file name), for `DataHandler` to use later.
+- The loader never repairs data. It reports the first problem and lets the caller decide. Repair policy goes in `DESIGN.md`.
+- Known limit: dates use pandas inference, so a day-first format like 03/04/2024 would be read month-first.
+
+**What broke**
+- A fresh terminal didn't activate the virtual environment, so `ruff`, `mypy` and `pytest` were "not recognised". Fixed by running `.venv\Scripts\activate` and checking for `(.venv)` in the prompt before running any checks.
+
+**Testing note**
+- Ran the suite against pandas 2.x and 3.x, because CI on Python 3.10 installs an older pandas. A FutureWarning about mixed timezones appeared on pandas 2, so that test now filters it explicitly.
+
+**Lessons**
+- `data/__init__.py` imports `csv_loader`, so both files must go in the same commit. Committing the `__init__.py` alone would break CI.
+- Check for `(.venv)` in the prompt before running any command.
