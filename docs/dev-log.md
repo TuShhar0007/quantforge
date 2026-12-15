@@ -100,3 +100,36 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 **Lessons**
 - `data/__init__.py` imports `csv_loader`, so both files must go in the same commit. Committing the `__init__.py` alone would break CI.
 - Check for `(.venv)` in the prompt before running any command.
+
+## Day 5: Yahoo Finance loader with Parquet cache
+
+**Built**
+- `data/yahoo.py` with `load_yahoo(symbol, start, end, cache_dir="data/cache", refresh=False)`. It downloads daily bars, flattens yfinance's multi-level columns, lowercases the headers, drops timezone information, and passes the result through `validate_bars`.
+- A Parquet cache named from the symbol and date range. Repeat calls read from disk and skip the network.
+- 38 new tests (184 in total). A fake `yfinance` module replaces the real one, so no test touches the network. Covered: cache hit, miss and refresh, MultiIndex columns in either level order, timezone-aware indexes, empty results, invalid data, a corrupt cache file, and missing dependencies.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- `end` is exclusive, matching yfinance, and this is documented in the docstring.
+- Prices are adjusted for splits and dividends (`auto_adjust=True`), set explicitly because yfinance changed its default between versions. This avoids fake crashes at stock splits, but the prices differ from the quoted historical ones.
+- Validation happens before caching, so invalid data is never written to disk. A cached file that is corrupt or no longer passes validation triggers a fresh download.
+- The cache is never refreshed automatically. That keeps backtests repeatable; `refresh=True` is the explicit way to pick up Yahoo's corrections.
+- `yfinance` is imported lazily inside the function, so the rest of the package works without the optional `data` extra. A missing `yfinance` or `pyarrow` gives an error that says how to install it.
+- Rows with no prices at all (Yahoo returns these on some holidays) are dropped. Rows with only some prices missing are rejected, not repaired. This is a small repair policy to record in `DESIGN.md`.
+- Cache file names are sanitised, so symbols like `^NSEI` or `RELIANCE.NS` can't produce bad paths.
+
+**What broke and how I fixed it**
+- **The `data` extra didn't exist.** My `pip install -e ".[dev,data]"` command installed nothing extra, because `pyproject.toml` had no `data` section. pip only prints a warning. Fixed by adding `yfinance` and `pyarrow` as a `data` extra.
+- **mypy: `Cannot find implementation or library stub for module named "yfinance"`.** The library was missing from my environment, and it also ships no type information. Fixed by installing the extras and adding a mypy override for `yfinance`.
+- **Only 116 of the expected 184 tests ran.** The Day 4 and Day 5 test files and fixtures weren't in my `tests/` folder yet. I confirmed the files were all in place before relying on the green result.
+- **CI needs the extras too.** The workflow installed only `.[dev]`, so `pyarrow` was missing and the Yahoo tests would have failed. Changed it to `.[dev,data]`. _(Update once CI is green.)_
+- **Correction to my Day 4 log.** I wrote that CI runs Python 3.10, but it only runs 3.11. Fixed the wording.
+
+**Testing note**
+- Ran the suite against pandas 2.x and 3.x, and checked that the tests don't need `yfinance` installed at all.
+- _(Add a line after you try it: for example, "Ran a real download of AAPL for January 2024 and it validated cleanly," or note anything that didn't.)_
+
+**Lessons**
+- A command can "succeed" while doing nothing (pip with a missing extra). Check with `pip show` that a package really is installed.
+- Test counts are a useful signal. A passing run with fewer tests than expected meant files were missing.
+- Keep optional dependencies behind lazy imports, and test the "not installed" path.
