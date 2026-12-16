@@ -133,3 +133,39 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - A command can "succeed" while doing nothing (pip with a missing extra). Check with `pip show` that a package really is installed.
 - Test counts are a useful signal. A passing run with fewer tests than expected meant files were missing.
 - Keep optional dependencies behind lazy imports, and test the "not installed" path.
+
+## Day 6: DataHandler with no-lookahead history
+
+**Built**
+- `data/handler.py` with `DataHandler(bars, symbol=None)`. It replays one symbol's bars as `MarketEvent`s, one per `next()`, and answers `history(n=None)` from a cursor, so only bars up to and including the current one are reachable. It also provides `has_next()`, `reset()`, `bars_seen` and `current_timestamp`.
+- 38 new tests (222 in total). Covered: exact history size at every step, a sentinel value planted in the future, copy safety in both directions (mutating a returned history, mutating the original input), `history(n)` limits, `reset()`, exhausted iteration, symbol resolution, and a Hypothesis property test over random valid bar frames.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- The handler validates and takes a private copy of the bars, so nothing the caller does later can change it.
+- `history()` builds its slice with an exclusive end at the cursor and returns a fresh copy on every call. There is no public way to read the full frame.
+- Python can't enforce privacy. The engine must give strategies only `history()` output and never the handler itself.
+- Event timestamps are plain `datetime` objects, so they match `MarketEvent` cleanly.
+- The total number of bars is not exposed. `has_next()` is the only signal that data remains.
+
+**Checking that the tests can fail**
+- I planted bugs in the handler and re-ran the tests: a history slice one bar too long, history ignoring the cursor, and the handler keeping the caller's frame without copying. Each was caught (9, 9 and 1 failing tests).
+- Removing the `.copy()` from `history()` is only caught on pandas 2. Pandas 3's copy-on-write makes a plain slice behave like a copy. I kept the `.copy()` as defence for older versions.
+- _(If you try the planted-bug check yourself, replace this with your own result.)_
+
+**Where lookahead could still sneak in**
+- Same-bar fills: a strategy sees bar t's close, so the fill must happen at bar t+1's open. This is the broker's job in Week 2.
+- Adjusted prices: Yahoo restates old prices using later splits and dividends, so history contains a little information from its own future.
+- A daily bar's timestamp is its date, but its high, low and close are only known at the end of the day.
+- Survivorship: choosing symbols that exist today bakes the future into the universe.
+- Anyone reading `handler._bars` bypasses the guarantee.
+
+**What broke and how I fixed it**
+- **CI failed on mypy.** I committed the updated `data/__init__.py`, which imports `handler`, without `handler.py` in the same commit. mypy said it couldn't analyse `quantforge.data.handler`, and CI checked 6 source files instead of 7. Same mistake as Day 4. Fixed by committing the missing files. _(Update once CI is green.)_
+- **192 tests passed instead of 222.** The missing 30 were exactly the CSV loader tests, because `test_csv_loader.py` and its fixtures weren't in my `tests/` folder. I only noticed by comparing the test count with what I expected.
+- **Pandas deprecation warnings.** Two of my tests used `DataFrame.drop(..., inplace=True)`, which pandas 3.1 deprecates. Rewrote them to change the frame in other ways (replacing the index, deleting a column), and the tests still catch the leak they were written for.
+
+**Lessons**
+- A file and everything that imports it belong in the same commit. Read the whole `git status` list before committing.
+- Compare the number of passing tests with what you expect, since a green run can still mean fewer tests ran.
+- A test that has never failed hasn't proved anything. Break the code on purpose and confirm the test goes red.
