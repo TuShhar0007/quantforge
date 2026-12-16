@@ -145,9 +145,12 @@ class TestCopySafety:
         first = handler.history()
         first["close"] = -1.0
         first.loc[first.index[0], "volume"] = -5.0
-        first.drop(first.index[0], inplace=True)
+        first.index = pd.date_range("2030-01-01", periods=len(first), freq="D")
+        del first["high"]
         again = handler.history()
         assert len(again) == 2
+        assert list(again.columns) == COLUMNS
+        assert again.index[0] == pd.Timestamp("2024-01-01")
         assert (again["close"] > 0).all()
         assert (again["volume"] >= 0).all()
 
@@ -165,7 +168,8 @@ class TestCopySafety:
         bars["close"] = 1.0
         bars["high"] = 2.0
         bars["low"] = 0.5
-        bars.drop(bars.index[2:], inplace=True)
+        bars.index = pd.date_range("2030-01-01", periods=len(bars), freq="D")
+        del bars["volume"]
         events = list(handler)
         assert len(events) == 6
         assert [e.close for e in events] == list(expected["close"])
