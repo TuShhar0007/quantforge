@@ -169,3 +169,31 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - A file and everything that imports it belong in the same commit. Read the whole `git status` list before committing.
 - Compare the number of passing tests with what you expect, since a green run can still mean fewer tests ran.
 - A test that has never failed hasn't proved anything. Break the code on purpose and confirm the test goes red.
+
+## Day 7: Design docs, licence, v0.0.1 and project submission
+
+**Built**
+- `docs/DESIGN.md` (first draft): goals, architecture diagram, module map, key decisions with trade-offs, the no-lookahead guarantee and how it is tested, testing strategy, known limitations, open questions. Anything not built yet is marked **Planned**.
+- `docs/decisions/0001-event-driven-engine.md`: the first Architecture Decision Record, comparing an event-driven engine with a vectorized one and a hybrid.
+- Added the MIT licence. _(Tagged `v0.0.1`: confirm and keep, or remove this line.)_
+- Connected GitHub to the employer platform and filled in the project survey.
+- The docs were drafted with Claude in the chat from the real code. I checked each statement against the repository and edited the decisions to match my own reasoning.
+
+**Design decisions recorded**
+- Event-driven over vectorized: lookahead becomes structurally hard, and the same loop can later serve costs, fills and an RL environment. The price is speed.
+- Validate and never repair, with one narrow exception (the Yahoo loader drops rows with no prices at all).
+- Fill timing rule: a signal on bar t fills at bar t+1's open. This is **Planned** for the Week 2 broker.
+- The list of ways lookahead could still enter (reaching into `handler._bars`, same-bar fills, adjusted prices, bar timestamps, survivorship) is now written down in one place.
+
+**What went wrong and what I learned**
+- **The README said MIT, but the repository had no `LICENSE` file.** I had not chosen a licence when I created the repo. Without the file the code is legally "all rights reserved", whatever the README says. Added it through GitHub's licence template, then ran `git pull` to bring it into my local copy.
+- **Re-running an old CI run can't fix it.** A re-run always uses the same commit, so it kept failing with the same missing-`handler.py` error until I committed the missing file. CI failures appear in the Actions tab, not under Issues.
+- **Expected test count was off by one.** The suite has 223 tests, not 222, because `test_smoke.py` adds one. A test count that doesn't match the expected number means a test file is missing from the run.
+
+**Lessons**
+- A claim in the README is not a fact about the repo until the file or the code backs it up.
+- Write down what you decided and what could still go wrong. It makes the next design choices easier.
+
+## Next
+
+- Week 2: event queue and main loop (Day 8), order types and lifecycle (Day 9), broker with fees and slippage (Day 10), portfolio accounting (Day 11).
