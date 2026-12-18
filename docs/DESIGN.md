@@ -1,6 +1,6 @@
 # quantforge design
 
-Status: first draft, end of Week 1. Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
+Status: first draft, updated in Week 2 (event queue and engine loop added). Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
 
 ## 1. Overview and goals
 
@@ -13,7 +13,7 @@ Goals, in priority order:
 3. **Repeatable runs.** The same inputs give the same results, including cached downloads.
 4. **One engine for everything.** Classical strategies and the RL agent (Planned) run through the same event loop under the same costs.
 
-Week 1 delivers the data layer: events, validation, two loaders and a replay handler. The engine, broker, portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
+Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers. The strategy interface, broker, portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
 
 ## 2. Architecture
 
@@ -25,17 +25,20 @@ flowchart LR
     LC --> V[validate_bars]
     LY --> V
     V --> DH[DataHandler]
-    DH -->|MarketEvent| LOOP[Event loop - Planned]
-    DH -->|history| STRAT[Strategy - Planned]
+    DH -->|one MarketEvent per bar| ENG[Engine and EventQueue]
+    ENG -->|dispatch by event type| H[Registered handlers]
+    H -->|returned follow-up events| ENG
+    ENG -->|history| H
+    H -.-> STRAT[Strategy - Planned]
     STRAT -.->|SignalEvent| PORT[Portfolio - Planned]
     PORT -.->|OrderEvent| BROKER[Broker - Planned]
     BROKER -.->|FillEvent| PORT
-    ENV[Gymnasium env - Planned] -.-> LOOP
+    ENV[Gymnasium env - Planned] -.-> ENG
 ```
 
-Solid lines exist today. Dashed lines and nodes marked Planned do not. `SignalEvent`, `OrderEvent` and `FillEvent` are already defined in `events.py`, but nothing produces or consumes them yet.
+Solid lines exist today. Dashed lines and nodes marked Planned do not. The engine can already dispatch all four event types to registered handlers, but no component produces `SignalEvent`, `OrderEvent` or `FillEvent` yet; the engine tests use small stand-in handlers for them.
 
-Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` checks it, and `DataHandler` replays it one bar at a time as `MarketEvent`s while answering `history()` queries from a cursor.
+Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` checks it, and `DataHandler` replays it one bar at a time. `Engine.run()` takes each bar as a `MarketEvent`, puts it on an `EventQueue`, and drains the queue, calling the handlers registered for each event's type. Handlers read market data only through `Engine.history()`.
 
 ## 3. Module map
 
@@ -48,6 +51,9 @@ Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` ch
 | `src/quantforge/data/yahoo.py` | `load_yahoo`: downloads daily bars, validates them, caches them as Parquet. |
 | `src/quantforge/data/handler.py` | `DataHandler`: replays bars one at a time and exposes only past data. |
 | `src/quantforge/data/__init__.py` | Public exports of the data package. |
+| `src/quantforge/engine/queue.py` | `EventQueue`: a first-in, first-out queue that only accepts the four event classes. |
+| `src/quantforge/engine/engine.py` | `Engine` (register handlers, run the loop, `history()`) and `RunStats`. |
+| `src/quantforge/engine/__init__.py` | Public exports of the engine package. |
 
 ## 4. Key decisions
 
@@ -69,11 +75,15 @@ Each entry: the decision, the reason, and the trade-off.
 
 **Fill timing: a signal on bar t fills at bar t+1's open. Planned.** A strategy that sees bar t's close cannot trade at that close. This rule belongs to the Week 2 broker, and is recorded here because breaking it is one of the most common causes of unrealistic backtests.
 
+**Handlers return follow-up events; the engine owns the queue.** A handler is a function from one event to an optional iterable of new events, and the engine appends them in the order returned. Handlers never touch the queue, which keeps them pure and easy to test, and means ordering is decided in one place. Trade-off: a handler cannot jump the queue or cancel an event that is already waiting.
+
+**The queue is drained after every bar, with a per-bar event limit.** Everything caused by bar t (signals, orders, fills) is processed before bar t+1 is read, in first-in, first-out order. A limit on events per bar (default 1000) turns a feedback loop between handlers into an error instead of a hang. Trade-off: a legitimate burst of events above the limit needs a higher setting.
+
 **Optional dependencies are optional.** `yfinance` and `pyarrow` live in a `data` extra and `yfinance` is imported lazily inside `load_yahoo`, so the rest of the package works without them. A missing dependency raises an `ImportError` that says how to install it.
 
 ## 5. The no-lookahead guarantee
 
-**How it is enforced.** `DataHandler` validates the bars and keeps its own private copy, so later changes to the caller's frame cannot affect it. It tracks a cursor (the number of bars handed out). `history()` slices rows up to the cursor with an exclusive end, so the next bar is never included, and it returns a fresh copy on every call. There is no public accessor for the full frame, and the total bar count is not exposed; `has_next()` is the only signal that data remains.
+**How it is enforced.** `DataHandler` validates the bars and keeps its own private copy, so later changes to the caller's frame cannot affect it. It tracks a cursor (the number of bars handed out). `history()` slices rows up to the cursor with an exclusive end, so the next bar is never included, and it returns a fresh copy on every call. There is no public accessor for the full frame, and the total bar count is not exposed; `has_next()` is the only signal that data remains. `Engine` keeps its `DataHandler` private and offers `Engine.history()` as the only read path for handlers, so a handler running inside the engine cannot reach a future bar through the engine's public interface.
 
 **How it is tested** (`tests/test_handler.py`):
 
@@ -81,11 +91,13 @@ Each entry: the decision, the reason, and the trade-off.
 - A sentinel value (a huge volume) is planted in future rows, and the test asserts it never appears in any history returned earlier.
 - A Hypothesis property test generates random valid bar frames and checks that `history()` always equals a prefix of the original data.
 - Mutating a returned history, or the original input, does not change later results.
+- `tests/test_engine.py` repeats the checks through `Engine.history()`: the history inside a handler has exactly as many bars as have been processed, the future sentinel never appears early, and the engine has no public attribute that returns the data source or a DataFrame.
 - The tests were also checked by deliberately breaking the handler (a slice one bar too long, ignoring the cursor, not copying the input) and confirming they failed. One of these, removing the `.copy()` in `history()`, is only detected on pandas 2, because pandas 3 copy-on-write makes the slice behave like a copy anyway. The copy is kept as a defence for older pandas.
 
 **Ways lookahead could still enter.**
 
-- Python cannot enforce privacy: code that reads `handler._bars` bypasses the guarantee. The engine must give strategies the output of `history()`, never the handler.
+- Python cannot enforce privacy: code that reads `engine._data` or `handler._bars` bypasses the guarantee.
+- A handler that already holds the original DataFrame (for example the same object that was used to build the `DataHandler`) can read it directly, so strategies should only be given the engine's `history()`.
 - Same-bar fills (see the fill-timing decision). Not yet enforced because no broker exists.
 - Adjusted prices: Yahoo restates old prices using later splits and dividends, so history carries a little information from its own future.
 - A daily bar's timestamp is its date, but its high, low and close are only known at the end of that day.
@@ -96,6 +108,7 @@ Each entry: the decision, the reason, and the trade-off.
 
 - **Unit tests** for every module, with strict failure cases for each validation rule (`tests/test_events.py`, `tests/test_schema.py`, and so on).
 - **Property tests** with Hypothesis for the no-lookahead invariant.
+- **Engine tests** cover FIFO ordering, draining before the next bar, handler registration order, strict mode, the per-bar limit (including its boundary), and handler errors propagating unchanged. Each of these was checked by deliberately breaking the engine and confirming that a test fails.
 - **Fixture files** for the CSV loader: small CSVs under `tests/fixtures/` covering clean, unsorted, Yahoo-style, missing-column, bad-date, duplicate and invalid-bar cases.
 - **No network in tests.** The Yahoo tests replace `yfinance` with a fake module that records calls and returns canned frames. They cover cache hit, miss and refresh, both column layouts, timezone handling, empty results, invalid data and missing dependencies.
 - **Pandas versions.** The suite has been run against both pandas 2.x and 3.x.
@@ -103,7 +116,7 @@ Each entry: the decision, the reason, and the trade-off.
 
 ## 7. Known limitations
 
-- Only the data layer exists. There is no engine, broker, portfolio, strategy interface or metrics yet (**Planned**).
+- The data layer and the engine loop exist, but there is no strategy interface, broker, portfolio or metrics yet (**Planned**). Nothing produces `SignalEvent`, `OrderEvent` or `FillEvent` outside the tests.
 - One symbol per frame and per `DataHandler`. Multi-asset support is **Planned** for Week 4.
 - Yahoo loading is daily bars only.
 - Dates in CSV files use pandas' inference, so a day-first format such as `03/04/2024` would be read month-first.
@@ -113,6 +126,8 @@ Each entry: the decision, the reason, and the trade-off.
 
 ## 8. Open questions
 
+- Should the engine reject a handler's follow-up event whose timestamp is earlier than the current bar? Nothing checks this today.
+- Should `Engine.run()` be resumable or restartable, or is one run per `DataHandler` enough? Today a second call finds no bars left.
 - Should timestamps be forced to timezone-aware UTC at the boundary?
 - What is the repair policy for bad bars: drop, fix, or always fail? Today the answer is "fail", with one narrow exception.
 - Should money be modelled with `Decimal` or integers instead of floats?
