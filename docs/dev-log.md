@@ -197,3 +197,46 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 ## Next
 
 - Week 2: event queue and main loop (Day 8), order types and lifecycle (Day 9), broker with fees and slippage (Day 10), portfolio accounting (Day 11).
+
+## Day 8: Event queue and engine main loop
+
+**Built**
+- `engine/queue.py` with `EventQueue`, a first-in, first-out queue that only accepts the four event classes.
+- `engine/engine.py` with `Engine(data, max_events_per_bar=1000, strict=False)` and `RunStats`. `register(event_type, handler)` attaches handlers, `history(n)` is the only way a handler can read market data, and `run()` replays every bar and returns a summary.
+- 64 new tests (287 in total). Covered: FIFO ordering, draining before the next bar, handler registration order, strict mode, the per-bar event limit including its boundary, handler errors propagating, no lookahead through `Engine.history()`, and Hypothesis property tests.
+- `docs/DESIGN.md` updated: module map, architecture diagram, two new key decisions, lookahead notes and open questions. The strategy, portfolio and broker are still marked **Planned**.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- For each bar the engine queues one `MarketEvent` and then drains the queue completely before reading the next bar, so everything caused by bar t (signals, orders, fills) is processed before bar t+1 exists.
+- Handlers return follow-up events instead of touching the queue. They stay simple to test, and ordering is decided in one place.
+- Follow-ups are processed first in, first out, not depth first. An event queued earlier is handled before events queued by later handlers.
+- Handlers are matched on the exact event class. A handler for one type never fires for another.
+- A limit on events per bar (default 1000) turns a feedback loop between handlers into a `RuntimeError` instead of a hang.
+- `strict=True` raises `LookupError` for an event nobody handles. By default such events are counted as unhandled.
+- The engine keeps its `DataHandler` private and exposes only `history()`, which delegates to the handler's cursor-based history.
+- Handler exceptions propagate unchanged, and a handler that returns a single event instead of a list gets a clear `TypeError`.
+
+**Checking that the tests can fail**
+- I planted 12 bugs in the engine and queue one at a time (a last-in first-out queue, a limit that is off by one, history returning the whole frame, the engine exposing its data source, swallowed exceptions, and others). All 12 were caught.
+- Removing the per-bar limit made the test run hang forever, because a feedback-loop test then never finishes. That showed why the limit exists. Running each check with a timeout avoided a stuck test run.
+- _(If you try one of these yourself, replace this with your own result.)_
+
+**Where a handler could still reach future data**
+- `engine._data` and `handler._bars` are only private by convention, so code that reaches into them bypasses the guarantee.
+- A strategy that is handed the original DataFrame can read all of it. Strategies should get only `engine.history()`.
+- Nothing yet checks that a follow-up event is not timestamped before the current bar. Added to the open questions.
+- Same-bar fills are still not enforced. That is the broker's job (Day 10).
+
+**What broke and how I fixed it**
+- _(Add anything that failed for you today, for example a CI error or a missing file in a commit, and how you fixed it. If nothing did, delete this section.)_
+
+**Lessons**
+- Test the failure path of any loop. A loop without a guard doesn't produce a failing test, it produces a test run that never ends.
+- Put the file and everything that imports it in the same commit, then check that CI sees the same number of tests as I do.
+
+## Next
+
+- Day 9: order types (market, limit) and the order lifecycle.
+- Day 10: broker with fee and slippage models, including the rule that a signal on bar t fills at bar t+1's open.
+- Day 11: portfolio accounting.
