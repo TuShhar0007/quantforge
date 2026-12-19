@@ -240,3 +240,43 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - Day 9: order types (market, limit) and the order lifecycle.
 - Day 10: broker with fee and slippage models, including the rule that a signal on bar t fills at bar t+1's open.
 - Day 11: portfolio accounting.
+
+## Day 9: Order lifecycle and order manager
+
+**Built**
+- `execution/orders.py` with `Order`, `OrderStatus`, `OrderStateError` and `limit_fill_price`. An `Order` records one request and everything that happened to it: its status, filled and remaining quantity, quantity-weighted average fill price, commission paid and every fill.
+- `execution/order_manager.py` with `OrderManager`: creates orders from `OrderEvent`s with ids that start at 1 and are never reused, looks them up, lists active orders (optionally per symbol), applies fills, cancels, rejects and cancels in bulk.
+- 88 new tests (375 in total), including Hypothesis tests that random sequences of operations never leave an order inconsistent.
+- `docs/DESIGN.md` updated: module map, diagram, three new decisions, limitations and open questions. The broker is still marked **Planned**.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- An `OrderEvent` is only a request. An `Order` is the record of what happened to it: `PENDING`, then `PARTIALLY_FILLED` or `FILLED`, or `CANCELLED` or `REJECTED`.
+- Filled, cancelled and rejected are final states. A partly filled order can be cancelled but not rejected, because a rejected order never received a fill.
+- The `Order` enforces its own rules, so an inconsistent order cannot exist. It refuses fills for the wrong symbol or side, fills larger than what remains, and fills that break a limit price (a buy above it, or a sell below it). A rejected fill changes nothing.
+- Order state is read-only from outside. It changes only through `apply_fill`, `cancel` and `reject`.
+- Many small float fills must still complete an order exactly, so quantities within 1e-9 count as equal and any float dust is removed when the order fills.
+- Events carry no order id, so whoever applies a fill (the broker, or the manager) names the order it belongs to. Added to the open questions.
+- Limit orders fill by a simple bar rule: a buy fills if the bar traded at or below the limit, at the open if the bar opened at or below it, otherwise at the limit. A sell is the mirror image. The rule ignores volume, intra-bar price path and queue position, so it can be optimistic for large orders.
+
+**Checking that the tests can fail**
+- I planted 21 bugs one at a time (for example a fill allowed after the order was filled, an overfill, an unenforced limit price, a plain mean instead of a weighted average, reused order ids, and bulk cancel touching finished orders). All 21 were caught.
+- _(If you try one yourself, replace this with your own result. A quick one: delete the line `self._next_id += 1` in `order_manager.py` and run the tests.)_
+
+**Where lookahead could still sneak in**
+- `limit_fill_price` uses a bar's high and low and does not check when the order was created. The broker must only apply it to bars after the order existed (Day 10).
+- Same-bar fills are still not prevented anywhere. That is the broker's job.
+
+**What broke and how I fixed it**
+- Under my short `pyproject.toml`, ruff runs on its default rules, and a newer ruff version enforces more than before. My first draft was flagged for an unsorted `__slots__` list and a `zip` that should use `itertools.pairwise`. I fixed both before committing and re-checked with the exact configuration CI uses.
+- _(Add anything that failed for you today, for example a CI error or a file missing from a commit. If nothing did, delete this line.)_
+
+**Lessons**
+- Make illegal states impossible rather than checking for them later. Putting the rules inside `Order` means the broker cannot create an inconsistent order by mistake.
+- Run the checks with the same configuration CI uses, not just the one you wrote.
+
+## Next
+
+- Day 10: simulated broker with fee and slippage models, and the rule that a signal on bar t fills at bar t+1's open.
+- Day 11: portfolio accounting.
+- Day 12: invariant tests for the portfolio.
