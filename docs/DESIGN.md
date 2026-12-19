@@ -1,6 +1,6 @@
 # quantforge design
 
-Status: first draft, updated in Week 2 (event queue and engine loop added). Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
+Status: first draft, updated in Week 2 (event queue, engine loop and order lifecycle added). Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
 
 ## 1. Overview and goals
 
@@ -13,7 +13,7 @@ Goals, in priority order:
 3. **Repeatable runs.** The same inputs give the same results, including cached downloads.
 4. **One engine for everything.** Classical strategies and the RL agent (Planned) run through the same event loop under the same costs.
 
-Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers. The strategy interface, broker, portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
+Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers, and an order lifecycle (orders, their states and a manager). The strategy interface, the broker that fills orders, the portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
 
 ## 2. Architecture
 
@@ -33,6 +33,7 @@ flowchart LR
     STRAT -.->|SignalEvent| PORT[Portfolio - Planned]
     PORT -.->|OrderEvent| BROKER[Broker - Planned]
     BROKER -.->|FillEvent| PORT
+    BROKER -.->|tracks orders| OM[OrderManager - built, not wired in yet]
     ENV[Gymnasium env - Planned] -.-> ENG
 ```
 
@@ -54,6 +55,9 @@ Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` ch
 | `src/quantforge/engine/queue.py` | `EventQueue`: a first-in, first-out queue that only accepts the four event classes. |
 | `src/quantforge/engine/engine.py` | `Engine` (register handlers, run the loop, `history()`) and `RunStats`. |
 | `src/quantforge/engine/__init__.py` | Public exports of the engine package. |
+| `src/quantforge/execution/orders.py` | `Order` (a request plus everything that has happened to it), `OrderStatus`, `OrderStateError`, and `limit_fill_price`. |
+| `src/quantforge/execution/order_manager.py` | `OrderManager`: creates orders from requests, assigns ids, and looks them up. |
+| `src/quantforge/execution/__init__.py` | Public exports of the execution package. |
 
 ## 4. Key decisions
 
@@ -78,6 +82,10 @@ Each entry: the decision, the reason, and the trade-off.
 **Handlers return follow-up events; the engine owns the queue.** A handler is a function from one event to an optional iterable of new events, and the engine appends them in the order returned. Handlers never touch the queue, which keeps them pure and easy to test, and means ordering is decided in one place. Trade-off: a handler cannot jump the queue or cancel an event that is already waiting.
 
 **The queue is drained after every bar, with a per-bar event limit.** Everything caused by bar t (signals, orders, fills) is processed before bar t+1 is read, in first-in, first-out order. A limit on events per bar (default 1000) turns a feedback loop between handlers into an error instead of a hang. Trade-off: a legitimate burst of events above the limit needs a higher setting.
+
+**Orders have an explicit lifecycle, tracked outside the events.** An `OrderEvent` is only a request. An `Order` records what happened to it: `PENDING`, then `PARTIALLY_FILLED` or `FILLED`, or `CANCELLED` or `REJECTED`. Filled, cancelled and rejected are final, and an order that has been partly filled can be cancelled but not rejected. The `Order` itself enforces this, and also refuses fills for the wrong symbol or side, fills larger than what remains, and fills that break a limit price, so an inconsistent order cannot exist. Events carry no order id; whoever applies a fill (the broker, or `OrderManager`) names the order it belongs to. Trade-off: that link lives outside the events, so a fill cannot say which order it belongs to on its own.
+
+**Limit orders fill by a simple bar rule.** A buy limit fills if the bar traded at or below the limit, at the bar's open if it opened at or below the limit and otherwise at the limit; a sell limit is the mirror image. `limit_fill_price` implements this as a pure function so it can be tested alone. Trade-off: it ignores intra-bar price path, traded volume and queue position, so it can be optimistic for large orders.
 
 **Optional dependencies are optional.** `yfinance` and `pyarrow` live in a `data` extra and `yfinance` is imported lazily inside `load_yahoo`, so the rest of the package works without them. A missing dependency raises an `ImportError` that says how to install it.
 
@@ -109,6 +117,7 @@ Each entry: the decision, the reason, and the trade-off.
 - **Unit tests** for every module, with strict failure cases for each validation rule (`tests/test_events.py`, `tests/test_schema.py`, and so on).
 - **Property tests** with Hypothesis for the no-lookahead invariant.
 - **Engine tests** cover FIFO ordering, draining before the next bar, handler registration order, strict mode, the per-bar limit (including its boundary), and handler errors propagating unchanged. Each of these was checked by deliberately breaking the engine and confirming that a test fails.
+- **Order tests** cover every allowed and forbidden status transition, fill validation, float-dust handling, the limit-fill rule on both sides, the manager, and Hypothesis tests that random sequences of operations never leave an order inconsistent. These were also checked by breaking the code on purpose.
 - **Fixture files** for the CSV loader: small CSVs under `tests/fixtures/` covering clean, unsorted, Yahoo-style, missing-column, bad-date, duplicate and invalid-bar cases.
 - **No network in tests.** The Yahoo tests replace `yfinance` with a fake module that records calls and returns canned frames. They cover cache hit, miss and refresh, both column layouts, timezone handling, empty results, invalid data and missing dependencies.
 - **Pandas versions.** The suite has been run against both pandas 2.x and 3.x.
@@ -116,17 +125,20 @@ Each entry: the decision, the reason, and the trade-off.
 
 ## 7. Known limitations
 
-- The data layer and the engine loop exist, but there is no strategy interface, broker, portfolio or metrics yet (**Planned**). Nothing produces `SignalEvent`, `OrderEvent` or `FillEvent` outside the tests.
+- The data layer, the engine loop and the order lifecycle exist, but there is no strategy interface, broker that fills orders, portfolio or metrics yet (**Planned**). Orders can be created and tracked, but nothing applies fills to them outside the tests. Nothing produces `SignalEvent`, `OrderEvent` or `FillEvent` outside the tests.
 - One symbol per frame and per `DataHandler`. Multi-asset support is **Planned** for Week 4.
 - Yahoo loading is daily bars only.
 - Dates in CSV files use pandas' inference, so a day-first format such as `03/04/2024` would be read month-first.
 - The symbol travels in `df.attrs["symbol"]`. Pandas does not always preserve `attrs` across operations such as merges.
+- Only market and limit orders exist. There are no stop orders, and the limit-fill rule ignores volume and queue position.
 - Strict validation can reject real data that has minor flaws.
 - Prices are floats, timestamps may be naive, and Yahoo prices are adjusted retroactively.
 
 ## 8. Open questions
 
 - Should the engine reject a handler's follow-up event whose timestamp is earlier than the current bar? Nothing checks this today.
+- Should `OrderEvent` and `FillEvent` carry an order id, instead of the applier naming the order?
+- Should a fill be limited by the bar's traded volume?
 - Should `Engine.run()` be resumable or restartable, or is one run per `DataHandler` enough? Today a second call finds no bars left.
 - Should timestamps be forced to timezone-aware UTC at the boundary?
 - What is the repair policy for bad bars: drop, fix, or always fail? Today the answer is "fail", with one narrow exception.
