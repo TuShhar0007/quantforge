@@ -1,6 +1,6 @@
 # quantforge design
 
-Status: first draft, updated in Week 2 (event queue, engine loop and order lifecycle added). Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
+Status: first draft, updated in Week 2 (event queue, engine loop, order lifecycle and simulated broker added). Parts that do not exist yet are marked **Planned**; everything else describes code that is in the repository today.
 
 ## 1. Overview and goals
 
@@ -13,7 +13,7 @@ Goals, in priority order:
 3. **Repeatable runs.** The same inputs give the same results, including cached downloads.
 4. **One engine for everything.** Classical strategies and the RL agent (Planned) run through the same event loop under the same costs.
 
-Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers, and an order lifecycle (orders, their states and a manager). The strategy interface, the broker that fills orders, the portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
+Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers, an order lifecycle (orders, their states and a manager), and a simulated broker that fills orders with fees and slippage. The strategy interface, the portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
 
 ## 2. Architecture
 
@@ -31,13 +31,16 @@ flowchart LR
     ENG -->|history| H
     H -.-> STRAT[Strategy - Planned]
     STRAT -.->|SignalEvent| PORT[Portfolio - Planned]
-    PORT -.->|OrderEvent| BROKER[Broker - Planned]
-    BROKER -.->|FillEvent| PORT
-    BROKER -.->|tracks orders| OM[OrderManager - built, not wired in yet]
+    PORT -.->|OrderEvent| ENG
+    ENG -->|MarketEvent and OrderEvent| BROKER[SimulatedBroker]
+    BROKER -->|returned FillEvents| ENG
+    ENG -.->|FillEvent| PORT
+    BROKER --> OM[OrderManager]
+    COSTS[Fee and slippage models] --> BROKER
     ENV[Gymnasium env - Planned] -.-> ENG
 ```
 
-Solid lines exist today. Dashed lines and nodes marked Planned do not. The engine can already dispatch all four event types to registered handlers, but no component produces `SignalEvent`, `OrderEvent` or `FillEvent` yet; the engine tests use small stand-in handlers for them.
+Solid lines exist today. Dashed lines and nodes marked Planned do not. The broker is attached to the engine and returns `FillEvent`s, but nothing consumes them yet, and nothing produces `SignalEvent`s or `OrderEvent`s outside the tests, which use small stand-in handlers.
 
 Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` checks it, and `DataHandler` replays it one bar at a time. `Engine.run()` takes each bar as a `MarketEvent`, puts it on an `EventQueue`, and drains the queue, calling the handlers registered for each event's type. Handlers read market data only through `Engine.history()`.
 
@@ -57,6 +60,8 @@ Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` ch
 | `src/quantforge/engine/__init__.py` | Public exports of the engine package. |
 | `src/quantforge/execution/orders.py` | `Order` (a request plus everything that has happened to it), `OrderStatus`, `OrderStateError`, and `limit_fill_price`. |
 | `src/quantforge/execution/order_manager.py` | `OrderManager`: creates orders from requests, assigns ids, and looks them up. |
+| `src/quantforge/execution/costs.py` | Fee models (`ZeroFee`, `FixedFee`, `PercentageFee`) and slippage models (`NoSlippage`, `BpsSlippage`). |
+| `src/quantforge/execution/broker.py` | `SimulatedBroker`: records orders and fills them against later bars. |
 | `src/quantforge/execution/__init__.py` | Public exports of the execution package. |
 
 ## 4. Key decisions
@@ -77,7 +82,7 @@ Each entry: the decision, the reason, and the trade-off.
 
 **Yahoo prices are adjusted; the cache never refreshes on its own.** Requests use `auto_adjust=True`, so a split does not appear as a crash. The cache key is the symbol and date range, and cached data is reused until `refresh=True` is passed. This keeps runs repeatable, but means Yahoo's later corrections are not picked up automatically. `end` is exclusive, as in yfinance.
 
-**Fill timing: a signal on bar t fills at bar t+1's open. Planned.** A strategy that sees bar t's close cannot trade at that close. This rule belongs to the Week 2 broker, and is recorded here because breaking it is one of the most common causes of unrealistic backtests.
+**Fill timing: an order created on bar t fills at bar t+1's open.** A strategy that sees bar t's close cannot trade at that close. `SimulatedBroker` enforces this in two ways: it fills an order only on a bar whose timestamp is strictly later than the order's `created_at`, and the engine submits orders returned by handlers only after every handler for the current bar has run, so the broker's fill step for that bar has already happened. Breaking this rule is one of the most common causes of unrealistic backtests. Trade-off: the rule trusts orders to be stamped with the time of the bar that produced them.
 
 **Handlers return follow-up events; the engine owns the queue.** A handler is a function from one event to an optional iterable of new events, and the engine appends them in the order returned. Handlers never touch the queue, which keeps them pure and easy to test, and means ordering is decided in one place. Trade-off: a handler cannot jump the queue or cancel an event that is already waiting.
 
@@ -86,6 +91,8 @@ Each entry: the decision, the reason, and the trade-off.
 **Orders have an explicit lifecycle, tracked outside the events.** An `OrderEvent` is only a request. An `Order` records what happened to it: `PENDING`, then `PARTIALLY_FILLED` or `FILLED`, or `CANCELLED` or `REJECTED`. Filled, cancelled and rejected are final, and an order that has been partly filled can be cancelled but not rejected. The `Order` itself enforces this, and also refuses fills for the wrong symbol or side, fills larger than what remains, and fills that break a limit price, so an inconsistent order cannot exist. Events carry no order id; whoever applies a fill (the broker, or `OrderManager`) names the order it belongs to. Trade-off: that link lives outside the events, so a fill cannot say which order it belongs to on its own.
 
 **Limit orders fill by a simple bar rule.** A buy limit fills if the bar traded at or below the limit, at the bar's open if it opened at or below the limit and otherwise at the limit; a sell limit is the mirror image. `limit_fill_price` implements this as a pure function so it can be tested alone. Trade-off: it ignores intra-bar price path, traded volume and queue position, so it can be optimistic for large orders.
+
+**Costs are small pluggable models, and the broker prices fills conservatively.** A fee model maps a fill's size and price to a commission, and a slippage model maps a quoted price to the price traded, always against the trader (buys pay more, sells receive less). Market orders fill at the next bar's open plus slippage, clamped into that bar's high-low range, because a trade cannot happen outside the range the bar traded in. Limit orders fill at the price from `limit_fill_price` with no slippage, since a limit order never fills worse than its limit. Commission is charged on the traded value after slippage. Trade-off: orders always fill in full, with no limit from traded volume, so large orders are treated too kindly.
 
 **Optional dependencies are optional.** `yfinance` and `pyarrow` live in a `data` extra and `yfinance` is imported lazily inside `load_yahoo`, so the rest of the package works without them. A missing dependency raises an `ImportError` that says how to install it.
 
@@ -106,7 +113,7 @@ Each entry: the decision, the reason, and the trade-off.
 
 - Python cannot enforce privacy: code that reads `engine._data` or `handler._bars` bypasses the guarantee.
 - A handler that already holds the original DataFrame (for example the same object that was used to build the `DataHandler`) can read it directly, so strategies should only be given the engine's `history()`.
-- Same-bar fills (see the fill-timing decision). Not yet enforced because no broker exists.
+- Same-bar fills are prevented by the broker's timestamp check and by the engine's queue order (see the fill-timing decision). They could still happen if an order stamped with an earlier time than its bar were handed to `SimulatedBroker.on_order` directly, before the broker's `on_market` for that bar, instead of going through the engine's event flow.
 - Adjusted prices: Yahoo restates old prices using later splits and dividends, so history carries a little information from its own future.
 - A daily bar's timestamp is its date, but its high, low and close are only known at the end of that day.
 - Survivorship: choosing symbols that exist today bakes the future into the universe.
@@ -117,6 +124,7 @@ Each entry: the decision, the reason, and the trade-off.
 - **Unit tests** for every module, with strict failure cases for each validation rule (`tests/test_events.py`, `tests/test_schema.py`, and so on).
 - **Property tests** with Hypothesis for the no-lookahead invariant.
 - **Engine tests** cover FIFO ordering, draining before the next bar, handler registration order, strict mode, the per-bar limit (including its boundary), and handler errors propagating unchanged. Each of these was checked by deliberately breaking the engine and confirming that a test fails.
+- **Broker and cost tests** run a real `Engine` over a real `DataHandler` with a stand-in strategy that sends orders on chosen bars. They check that an order created on bar t fills at bar t+1's open whatever order the handlers were registered in, that an order on the last bar stays pending, slippage direction, clamping, fees, limit-order fills, cancels, and a Hypothesis test that every fill lies inside its bar and strictly after its order. These were also checked by breaking the code on purpose.
 - **Order tests** cover every allowed and forbidden status transition, fill validation, float-dust handling, the limit-fill rule on both sides, the manager, and Hypothesis tests that random sequences of operations never leave an order inconsistent. These were also checked by breaking the code on purpose.
 - **Fixture files** for the CSV loader: small CSVs under `tests/fixtures/` covering clean, unsorted, Yahoo-style, missing-column, bad-date, duplicate and invalid-bar cases.
 - **No network in tests.** The Yahoo tests replace `yfinance` with a fake module that records calls and returns canned frames. They cover cache hit, miss and refresh, both column layouts, timezone handling, empty results, invalid data and missing dependencies.
@@ -125,12 +133,14 @@ Each entry: the decision, the reason, and the trade-off.
 
 ## 7. Known limitations
 
-- The data layer, the engine loop and the order lifecycle exist, but there is no strategy interface, broker that fills orders, portfolio or metrics yet (**Planned**). Orders can be created and tracked, but nothing applies fills to them outside the tests. Nothing produces `SignalEvent`, `OrderEvent` or `FillEvent` outside the tests.
+- The data layer, the engine loop, the order lifecycle and the simulated broker exist, but there is no strategy interface, portfolio or metrics yet (**Planned**). Nothing produces `SignalEvent` or `OrderEvent` outside the tests, and nothing consumes `FillEvent`s.
 - One symbol per frame and per `DataHandler`. Multi-asset support is **Planned** for Week 4.
 - Yahoo loading is daily bars only.
 - Dates in CSV files use pandas' inference, so a day-first format such as `03/04/2024` would be read month-first.
 - The symbol travels in `df.attrs["symbol"]`. Pandas does not always preserve `attrs` across operations such as merges.
-- Only market and limit orders exist. There are no stop orders, and the limit-fill rule ignores volume and queue position.
+- Only market and limit orders exist. There are no stop orders, orders always fill in full with no volume limit, and the limit-fill rule ignores volume and queue position.
+- Slippage is a fixed number of basis points. It does not depend on order size, volatility or volume.
+- Orders still open when the data ends are left open, not cancelled.
 - Strict validation can reject real data that has minor flaws.
 - Prices are floats, timestamps may be naive, and Yahoo prices are adjusted retroactively.
 
@@ -138,7 +148,8 @@ Each entry: the decision, the reason, and the trade-off.
 
 - Should the engine reject a handler's follow-up event whose timestamp is earlier than the current bar? Nothing checks this today.
 - Should `OrderEvent` and `FillEvent` carry an order id, instead of the applier naming the order?
-- Should a fill be limited by the bar's traded volume?
+- Should a fill be limited by the bar's traded volume, with the rest filled on later bars?
+- Should the broker, rather than the strategy, stamp each order with the current bar's time, so the next-bar rule does not depend on the strategy stamping it correctly?
 - Should `Engine.run()` be resumable or restartable, or is one run per `DataHandler` enough? Today a second call finds no bars left.
 - Should timestamps be forced to timezone-aware UTC at the boundary?
 - What is the repair policy for bad bars: drop, fix, or always fail? Today the answer is "fail", with one narrow exception.
