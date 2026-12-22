@@ -13,7 +13,7 @@ Goals, in priority order:
 3. **Repeatable runs.** The same inputs give the same results, including cached downloads.
 4. **One engine for everything.** Classical strategies and the RL agent (Planned) run through the same event loop under the same costs.
 
-Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers, an order lifecycle (orders, their states and a manager), and a simulated broker that fills orders with fees and slippage. The strategy interface, the portfolio, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
+Week 1 delivered the data layer: events, validation, two loaders and a replay handler. Week 2 has started on the engine: an event queue and main loop that dispatch events to registered handlers, an order lifecycle (orders, their states and a manager), and a simulated broker that fills orders with fees and slippage. Portfolio accounting is also implemented. The strategy interface, metrics and RL layers are **Planned** for Weeks 2-7 (see `docs/ROADMAP.md`).
 
 ## 2. Architecture
 
@@ -30,7 +30,7 @@ flowchart LR
     H -->|returned follow-up events| ENG
     ENG -->|history| H
     H -.-> STRAT[Strategy - Planned]
-    STRAT -.->|SignalEvent| PORT[Portfolio - Planned]
+    STRAT -.->|SignalEvent| PORT[Portfolio]
     PORT -.->|OrderEvent| ENG
     ENG -->|MarketEvent and OrderEvent| BROKER[SimulatedBroker]
     BROKER -->|returned FillEvents| ENG
@@ -40,7 +40,7 @@ flowchart LR
     ENV[Gymnasium env - Planned] -.-> ENG
 ```
 
-Solid lines exist today. Dashed lines and nodes marked Planned do not. The broker is attached to the engine and returns `FillEvent`s, but nothing consumes them yet, and nothing produces `SignalEvent`s or `OrderEvent`s outside the tests, which use small stand-in handlers.
+Solid lines exist today. Dashed lines and nodes marked Planned do not. The broker and portfolio are attached to the engine; the portfolio consumes `FillEvent`s and marks from `MarketEvent`s, and nothing produces `SignalEvent`s or `OrderEvent`s outside the tests, which use small stand-in handlers.
 
 Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` checks it, and `DataHandler` replays it one bar at a time. `Engine.run()` takes each bar as a `MarketEvent`, puts it on an `EventQueue`, and drains the queue, calling the handlers registered for each event's type. Handlers read market data only through `Engine.history()`.
 
@@ -63,6 +63,9 @@ Data flow today: a loader reads bars into a pandas DataFrame, `validate_bars` ch
 | `src/quantforge/execution/costs.py` | Fee models (`ZeroFee`, `FixedFee`, `PercentageFee`) and slippage models (`NoSlippage`, `BpsSlippage`). |
 | `src/quantforge/execution/broker.py` | `SimulatedBroker`: records orders and fills them against later bars. |
 | `src/quantforge/execution/__init__.py` | Public exports of the execution package. |
+| `src/quantforge/portfolio/position.py` | `Position`: immutable signed-position snapshot with market value and PnL. |
+| `src/quantforge/portfolio/portfolio.py` | `Portfolio`: cash, fills, marks, positions and bar-close equity accounting. |
+| `src/quantforge/portfolio/__init__.py` | Public exports of the portfolio package. |
 
 ## 4. Key decisions
 
@@ -75,6 +78,8 @@ Each entry: the decision, the reason, and the trade-off.
 **Quantity is always positive; the side carries direction.** `OrderEvent` and `FillEvent` hold a positive quantity and a `Side` (BUY or SELL). This avoids sign confusion between orders and fills. Trade-off: code that wants a signed position change must combine the two.
 
 **Floats and naive timestamps for now.** Prices and quantities are floats, so exact decimal accounting is out of scope. Timestamps may be timezone-naive; enforcing UTC may come later. Both keep the first version simple at the cost of precision and clarity at timezone boundaries.
+
+**Portfolio accounting uses signed quantities.** A positive quantity is long and a negative quantity is short. Adding to the same direction uses a quantity-weighted average cost. Closing uses gross realised PnL (fill price minus average cost for longs, average cost minus fill price for shorts), with no commission deducted from realised PnL; commission is tracked separately. A flip remainder opens at the fill price. Quantities within `1e-9` are flat, and a flat position has zero average cost and unrealised PnL. Equity is marked at the bar close; a fill on that bar then updates the latest bar entry so the bar's close equity includes the fill.
 
 **Validate, never repair.** `validate_bars` raises on bad data and returns a copy when the data is fine. It never fixes anything, so a problem in the source is visible instead of hidden. The one exception is in the Yahoo loader, which drops rows that have no prices at all (Yahoo returns these on some holidays). Rows with only some prices missing are rejected. Trade-off: strict checks mean some real-world files need cleaning before they load.
 
@@ -133,7 +138,7 @@ Each entry: the decision, the reason, and the trade-off.
 
 ## 7. Known limitations
 
-- The data layer, the engine loop, the order lifecycle and the simulated broker exist, but there is no strategy interface, portfolio or metrics yet (**Planned**). Nothing produces `SignalEvent` or `OrderEvent` outside the tests, and nothing consumes `FillEvent`s.
+- The data layer, the engine loop, the order lifecycle, the simulated broker and portfolio accounting exist, but the strategy interface and metrics are **Planned**. The portfolio enforces no cash or leverage limits and does not model dividends or interest. It also keeps no trade log yet.
 - One symbol per frame and per `DataHandler`. Multi-asset support is **Planned** for Week 4.
 - Yahoo loading is daily bars only.
 - Dates in CSV files use pandas' inference, so a day-first format such as `03/04/2024` would be read month-first.
