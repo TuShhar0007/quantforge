@@ -280,3 +280,47 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - Day 10: simulated broker with fee and slippage models, and the rule that a signal on bar t fills at bar t+1's open.
 - Day 11: portfolio accounting.
 - Day 12: invariant tests for the portfolio.
+
+## Day 10: Simulated broker, fees and slippage
+
+**Built**
+- `execution/costs.py` with fee models (`ZeroFee`, `FixedFee`, `PercentageFee(bps, minimum)`) and slippage models (`NoSlippage`, `BpsSlippage(bps)`). They are small immutable objects, checked when created.
+- `execution/broker.py` with `SimulatedBroker`. `attach(engine)` registers a handler that records order requests as pending orders, and a handler that tries to fill pending orders on each new bar and returns the `FillEvent`s for the engine to queue. It also has `cancel`, `cancel_all`, and an `orders` property giving access to the `OrderManager`.
+- 89 new tests (464 in total). Most are integration tests that run a real `Engine` and `DataHandler` with a stand-in strategy that sends orders on chosen bars, plus a Hypothesis test over random bars and random orders.
+- `docs/DESIGN.md` updated: module map, diagram, fill-timing decision (now implemented), a new decision on costs and pricing, limitations and open questions. The strategy and portfolio are still marked **Planned**.
+- Code generated with Claude in the chat, then reviewed and tested by me.
+
+**Design decisions**
+- An order created on bar t fills at bar t+1's open. The broker fills an order only on a bar whose timestamp is strictly later than the order's `created_at`. The engine adds a second protection: orders returned from handlers are submitted only after every handler for the current bar has run. A test confirms the result is identical whatever order the handlers were registered in.
+- Market orders fill in full at the open plus slippage, clamped into the bar's high-low range, because a trade cannot happen outside the range the bar traded in.
+- Limit orders use `limit_fill_price` with no slippage, since a limit order never fills worse than its limit.
+- Slippage always works against the trader (buys pay more, sells receive less), and slippage of 10,000 bps or more is rejected so a price can never reach zero.
+- Commission is charged on the traded value after slippage.
+- The `OrderManager` is the only place order state lives. The broker keeps no copy of order status.
+- Orders fill in full with no volume limit, and orders still open when the data ends are left open.
+
+**Checking that the tests can fail**
+- I planted 18 bugs in the broker and cost models one at a time (a same-bar fill allowed, filling at the close, the clamp removed, slippage on limit orders, fees charged before slippage, reversed order of fills, other symbols' orders filled, slippage helping the trader, a wrong basis-point divisor, and more). All 18 were caught.
+- One planted bug at first survived. My first draft had an extra "latest bar seen" check meant to catch orders with stale timestamps, and removing it changed no outcome. Working out why showed it was redundant, because the engine's queue already guarantees the order. I deleted the check instead of keeping code that gives false assurance.
+- _(If you try one yourself, replace this with your own result. Quick one: change `>` to `>=` in `_may_fill_on` in `broker.py` and run the tests.)_
+
+**Where a same-bar or future fill could still happen**
+- An order stamped with an earlier time than its bar and passed straight to `broker.on_order()` before the broker's `on_market` for that bar (bypassing the event queue) would fill on that bar. Going through the engine avoids it.
+- Orders stamped with a future time are only delayed, which is safe but surprising.
+- Mixing timezone-aware and naive timestamps makes the comparison raise an error instead of filling wrongly.
+- Adjusted Yahoo prices and daily-bar timing are still the caveats from `DESIGN.md`.
+
+**What broke and how I fixed it**
+- Under my short `pyproject.toml`, ruff runs on its default rules, which no longer flagged lambdas I had marked with `# noqa` comments for stricter rules. The unused suppression comments were themselves flagged, so I replaced the lambdas with small named functions, and the code passes under both configurations.
+- _(Add anything that failed for you today, such as a CI error or a file missing from a commit. If nothing did, delete this line.)_
+
+**Lessons**
+- A planted bug that survives means either a missing test or code that does nothing. Find out which before moving on.
+- Prefer one clear, explicit rule over several overlapping ones, and write down the exact conditions under which it could still fail.
+
+## Next
+
+- Day 11: portfolio accounting (cash, positions, average cost, realised and unrealised PnL).
+- Day 12: invariant tests for the portfolio.
+- Day 13: buy-and-hold strategy and the `quantforge backtest` command.
+- Day 14: refactor, docs and a tag for the end of Week 2.
