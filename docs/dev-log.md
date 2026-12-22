@@ -324,3 +324,29 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - Day 12: invariant tests for the portfolio.
 - Day 13: buy-and-hold strategy and the `quantforge backtest` command.
 - Day 14: refactor, docs and a tag for the end of Week 2.
+
+## Day 11: Portfolio accounting and position snapshots
+
+**Built**
+- Added `src/quantforge/portfolio/position.py` with the frozen `Position` snapshot.
+- Added `src/quantforge/portfolio/portfolio.py` with cash, signed positions, weighted average cost, gross realised PnL, unrealised PnL, commissions and equity.
+- Added `src/quantforge/portfolio/__init__.py` exports.
+- Added hand-calculated, Hypothesis, copy-safety and real-engine integration tests in `tests/test_position.py` and `tests/test_portfolio.py`.
+- Updated `docs/DESIGN.md` with the portfolio module, accounting conventions and limitations.
+
+**Design decisions**
+- Positive quantities are long; negative quantities are short.
+- The same-direction average cost is quantity-weighted.
+- Realised PnL is gross of commission; commissions are tracked separately.
+- Quantities within `1e-9` are treated as flat.
+- A fill on a bar updates that bar's latest equity entry because fills are processed after the bar's market handler.
+- The portfolio tracks accounting only and does not enforce cash, margin or leverage limits.
+
+**What broke and how I fixed it**
+- The initial integration test expected the wrong equity on the fill bar, so I corrected the first-fill state to preserve the latest mark.
+- The data extra was initially missing, causing 26 Yahoo tests to fail; installing `.[data]` restored the Parquet engine.
+
+**Validation**
+- `ruff check .` passed.
+- `mypy src` passed.
+- `pytest` passed with 445 tests.
