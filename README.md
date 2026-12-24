@@ -55,14 +55,14 @@ The RL agent plugs in as just another strategy through the Gymnasium environment
 ```
 quantforge/
 ├── src/quantforge/
-│   ├── cli.py              # command-line entry point
+│   ├── cli.py              # local-CSV backtest command
 │   ├── config.py           # pydantic config models
 │   ├── events.py           # event dataclasses
 │   ├── data/               # loaders, cache, validation
 │   ├── engine/             # event loop, clock
 │   ├── execution/          # broker, fees, slippage, orders
 │   ├── portfolio/          # positions and accounting
-│   ├── strategies/         # base class and baselines
+│   ├── strategies/         # buy-and-hold (general interface planned)
 │   ├── rl/                 # env, features, rewards, agents, training
 │   └── evaluation/         # metrics, walk-forward, reports
 ├── tests/                  # unit, integration, property-based
@@ -82,37 +82,25 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Run a backtest (available from Week 2 onward):
+Run the implemented buy-and-hold backtest with a local OHLCV CSV:
 
 ```bash
-quantforge backtest --config configs/sma_crossover.yaml
+quantforge backtest --csv data/AAPL.csv --symbol AAPL --initial-cash 10000 --quantity 10
 ```
 
-Example config:
-
-```yaml
-data:
-  source: yahoo
-  tickers: [AAPL, MSFT]      # NSE tickers such as RELIANCE.NS also work
-  start: 2015-01-01
-  end: 2023-12-31
-broker:
-  fee_bps: 5
-  slippage_bps: 2
-strategy:
-  name: sma_crossover
-  params: {fast: 20, slow: 50}
-```
+The order is submitted on the first bar and can fill no earlier than the next
+bar. This minimal command uses the broker's default zero-fee and zero-slippage
+models; a one-bar input leaves the order pending.
 
 ## Writing a strategy
 
-```python
-from quantforge.strategies import Strategy
+A general strategy interface and registry are planned. The current built-in
+example is `BuyAndHold`, which emits one market buy order on its first bar.
 
-class MyStrategy(Strategy):
-    def on_bar(self, history):
-        # `history` contains only data up to the current bar
-        ...
+```python
+from quantforge.strategies import BuyAndHold
+
+strategy = BuyAndHold(quantity=10)
 ```
 
 ## Evaluation methodology
