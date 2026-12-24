@@ -350,3 +350,30 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - `ruff check .` passed.
 - `mypy src` passed.
 - `pytest` passed with 445 tests.
+
+Day 13: Buy-and-hold strategy and backtest CLI
+Built
+
+Added strategies/BuyAndHold, which validates a positive finite quantity, emits exactly one market BUY on the first bar and then holds.
+Added the quantforge backtest command for local OHLCV CSV files, with required symbol, initial cash and quantity arguments. It runs the existing load_csv, DataHandler, Engine, SimulatedBroker and Portfolio components and prints a deterministic accounting summary.
+Registered the quantforge console script in pyproject.toml.
+Added strategy unit tests and CLI integration tests for exact next-bar fills, final accounting, one-bar pending orders, malformed CSV and invalid numeric arguments.
+Updated the README and design module map to describe the implemented command and limited strategy.
+Design decisions
+
+The first market bar submits the order; the broker fills it no earlier than a later bar. A one-bar input leaves the order pending and the CLI reports that status.
+This first CLI accepts local CSV only and uses the broker's default zero-fee and zero-slippage models. There are no cost flags or general strategy interface yet.
+Initial cash, quantity, symbol and CSV path are required rather than silently defaulted.
+What broke and how I fixed it
+
+Ruff required Sequence to be imported from collections.abc, not typing; changed the import.
+Strict mypy could not infer the strategy's state attributes; added explicit float and bool annotations.
+The integration test now checks both equity identities using the CLI's reported values.
+Validation
+
+ruff check . passed.
+mypy src passed.
+pytest passed: 469 tests.
+Next
+Day 14: refactor the end-of-Week-2 implementation, update documentation, and prepare/tag v0.0.1.
+Day 15: add a general Strategy base class and registry.
