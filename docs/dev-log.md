@@ -351,7 +351,7 @@ Short daily notes on what I built, what broke, and what I decided. Newest entrie
 - `mypy src` passed.
 - `pytest` passed with 445 tests.
 
-Day 13: Buy-and-hold strategy and backtest CLI
+## Day 13: Buy-and-hold strategy and backtest CLI
 Built
 
 Added strategies/BuyAndHold, which validates a positive finite quantity, emits exactly one market BUY on the first bar and then holds.
@@ -377,3 +377,20 @@ pytest passed: 469 tests.
 Next
 Day 14: refactor the end-of-Week-2 implementation, update documentation, and prepare/tag v0.0.1.
 Day 15: add a general Strategy base class and registry.
+
+## Day 14: Week 2 refactor and release preparation
+
+**Built**
+- Removed a redundant self-assignment in portfolio fill handling; behavior is unchanged.
+- Updated the README and design documentation to distinguish implemented local-CSV buy-and-hold behavior from planned strategies, metrics, YAML configuration and RL features.
+- Updated `pyproject.toml` and `quantforge.__version__` to `0.0.2`, matching the safe next release version.
+- Corrected the roadmap and historical note to explain that the existing `v0.0.1` tag marks the Week 1 documentation milestone.
+
+**Release outcome**
+- No tag was created because the worktree contains uncommitted Day 11-14 changes, including earlier work that predates this Day 14 task. The existing `v0.0.1` tag was not modified. Create an annotated `v0.0.2` tag only after the intended release changes are reviewed, committed, and the worktree is clean.
+
+**Validation**
+- `ruff check .` passed.
+- `mypy src` passed.
+- `pytest` passed: 469 tests.
+- The installed `quantforge --help` and `quantforge backtest --help` commands worked; package metadata reports `0.0.2`.
