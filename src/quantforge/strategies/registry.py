@@ -11,7 +11,7 @@ _VALID_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 
 
 class StrategyRegistry:
-    """Map stable strategy names to factories that create Strategy instances."""
+    """Map stable strategy names to strategy factories."""
 
     def __init__(self) -> None:
         self._factories: dict[str, Callable[..., Strategy]] = {}
@@ -27,7 +27,7 @@ class StrategyRegistry:
         self._factories[name] = factory
 
     def create(self, name: str, **kwargs: object) -> Strategy:
-        """Create a strategy by name, forwarding keyword arguments to its factory."""
+        """Create a strategy by name."""
         if not isinstance(name, str) or name not in self._factories:
             raise KeyError(f"unknown strategy {name!r}")
         strategy = self._factories[name](**kwargs)

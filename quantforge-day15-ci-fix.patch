@@ -1,0 +1,131 @@
+diff --git a/src/quantforge/cli.py b/src/quantforge/cli.py
+index 1a445ba..c07ebac 100644
+--- a/src/quantforge/cli.py
++++ b/src/quantforge/cli.py
+@@ -12,7 +12,7 @@ from quantforge.engine import Engine
+ from quantforge.events import MarketEvent
+ from quantforge.execution import SimulatedBroker
+ from quantforge.portfolio import Portfolio
+-from quantforge.strategies import BuyAndHold
++from quantforge.strategies import STRATEGY_REGISTRY
+ 
+ 
+ def _positive_finite(value: str) -> float:
+@@ -58,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+     engine = Engine(DataHandler(bars, symbol=symbol))
+     broker = SimulatedBroker()
+     portfolio = Portfolio(args.initial_cash)
+-    strategy = BuyAndHold(args.quantity)
++    strategy = STRATEGY_REGISTRY.create("buy_and_hold", quantity=args.quantity)
+ 
+     broker.attach(engine)
+     portfolio.attach(engine)
+@@ -69,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> int:
+     open_position = positions.get(symbol)
+     quantity = open_position.quantity if open_position is not None else 0.0
+     active_orders = broker.orders.active_orders(symbol)
++    submitted_orders = [
++        order for order in broker.orders.all_orders() if order.symbol == symbol
++    ]
+ 
+     print("QuantForge backtest summary")
+     print(f"Symbol: {symbol}")
+@@ -82,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
+     if active_orders:
+         print("Order status: PENDING (no later bar was available to fill the order)")
+     else:
+-        print("Order status: FILLED" if strategy.submitted else "Order status: NO ORDER")
++        print("Order status: FILLED" if submitted_orders else "Order status: NO ORDER")
+     return 0
+ 
+ 
+diff --git a/src/quantforge/strategies/__init__.py b/src/quantforge/strategies/__init__.py
+index e32aede..bd6e085 100644
+--- a/src/quantforge/strategies/__init__.py
++++ b/src/quantforge/strategies/__init__.py
+@@ -1,5 +1,10 @@
+ """Small trading strategies."""
+ 
+ from quantforge.strategies.buy_and_hold import BuyAndHold
++from quantforge.strategies.registry import StrategyRegistry
++from quantforge.strategies.strategy import Strategy
+ 
+-__all__ = ["BuyAndHold"]
++STRATEGY_REGISTRY = StrategyRegistry()
++STRATEGY_REGISTRY.register("buy_and_hold", BuyAndHold)
++
++__all__ = ["STRATEGY_REGISTRY", "BuyAndHold", "Strategy", "StrategyRegistry"]
+diff --git a/src/quantforge/strategies/buy_and_hold.py b/src/quantforge/strategies/buy_and_hold.py
+index a2110b8..fe64e13 100644
+--- a/src/quantforge/strategies/buy_and_hold.py
++++ b/src/quantforge/strategies/buy_and_hold.py
+@@ -5,10 +5,11 @@ from __future__ import annotations
+ import math
+ from numbers import Real
+ 
+-from quantforge.events import MarketEvent, OrderEvent, Side
++from quantforge.events import Event, MarketEvent, OrderEvent, Side
++from quantforge.strategies.strategy import Strategy
+ 
+ 
+-class BuyAndHold:
++class BuyAndHold(Strategy):
+     """Submit one buy market order on the first bar, then hold the position."""
+ 
+     def __init__(self, quantity: float) -> None:
+@@ -27,7 +28,7 @@ class BuyAndHold:
+         """Whether this strategy has emitted its buy order."""
+         return self._submitted
+ 
+-    def on_market(self, bar: MarketEvent) -> list[OrderEvent]:
++    def on_market(self, bar: MarketEvent) -> list[Event]:
+         """Return the first buy order once, and no further orders."""
+         if self._submitted:
+             return []
+diff --git a/src/quantforge/registry.py b/src/quantforge/strategies/registry.py
+similarity index 90%
+rename from src/quantforge/registry.py
+rename to src/quantforge/strategies/registry.py
+index e5dd724..d72a84f 100644
+--- a/src/quantforge/registry.py
++++ b/src/quantforge/strategies/registry.py
+@@ -11,7 +11,7 @@ _VALID_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+ 
+ 
+ class StrategyRegistry:
+-    """Map stable strategy names to factories that create Strategy instances."""
++    """Map stable strategy names to strategy factories."""
+ 
+     def __init__(self) -> None:
+         self._factories: dict[str, Callable[..., Strategy]] = {}
+@@ -27,7 +27,7 @@ class StrategyRegistry:
+         self._factories[name] = factory
+ 
+     def create(self, name: str, **kwargs: object) -> Strategy:
+-        """Create a strategy by name, forwarding keyword arguments to its factory."""
++        """Create a strategy by name."""
+         if not isinstance(name, str) or name not in self._factories:
+             raise KeyError(f"unknown strategy {name!r}")
+         strategy = self._factories[name](**kwargs)
+diff --git a/src/quantforge/strategies/strategy.py b/src/quantforge/strategies/strategy.py
+new file mode 100644
+index 0000000..caa1e33
+--- /dev/null
++++ b/src/quantforge/strategies/strategy.py
+@@ -0,0 +1,16 @@
++"""Base contract for event-driven strategies."""
++
++from __future__ import annotations
++
++from abc import ABC, abstractmethod
++from collections.abc import Iterable
++
++from quantforge.events import Event, MarketEvent
++
++
++class Strategy(ABC):
++    """Handle each current market event without direct access to future bars."""
++
++    @abstractmethod
++    def on_market(self, bar: MarketEvent) -> Iterable[Event] | None:
++        """Handle the current bar and optionally return follow-up events."""

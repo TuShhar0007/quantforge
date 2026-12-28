@@ -5,10 +5,11 @@ from __future__ import annotations
 import math
 from numbers import Real
 
-from quantforge.events import MarketEvent, OrderEvent, Side
+from quantforge.events import Event, MarketEvent, OrderEvent, Side
+from quantforge.strategies.strategy import Strategy
 
 
-class BuyAndHold:
+class BuyAndHold(Strategy):
     """Submit one buy market order on the first bar, then hold the position."""
 
     def __init__(self, quantity: float) -> None:
@@ -27,7 +28,7 @@ class BuyAndHold:
         """Whether this strategy has emitted its buy order."""
         return self._submitted
 
-    def on_market(self, bar: MarketEvent) -> list[OrderEvent]:
+    def on_market(self, bar: MarketEvent) -> list[Event]:
         """Return the first buy order once, and no further orders."""
         if self._submitted:
             return []

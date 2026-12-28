@@ -12,7 +12,7 @@ from quantforge.engine import Engine
 from quantforge.events import MarketEvent
 from quantforge.execution import SimulatedBroker
 from quantforge.portfolio import Portfolio
-from quantforge.strategies import BuyAndHold
+from quantforge.strategies import STRATEGY_REGISTRY
 
 
 def _positive_finite(value: str) -> float:
@@ -58,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine = Engine(DataHandler(bars, symbol=symbol))
     broker = SimulatedBroker()
     portfolio = Portfolio(args.initial_cash)
-    strategy = BuyAndHold(args.quantity)
+    strategy = STRATEGY_REGISTRY.create("buy_and_hold", quantity=args.quantity)
 
     broker.attach(engine)
     portfolio.attach(engine)
@@ -69,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     open_position = positions.get(symbol)
     quantity = open_position.quantity if open_position is not None else 0.0
     active_orders = broker.orders.active_orders(symbol)
+    submitted_orders = [
+        order for order in broker.orders.all_orders() if order.symbol == symbol
+    ]
 
     print("QuantForge backtest summary")
     print(f"Symbol: {symbol}")
@@ -82,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if active_orders:
         print("Order status: PENDING (no later bar was available to fill the order)")
     else:
-        print("Order status: FILLED" if strategy.submitted else "Order status: NO ORDER")
+        print("Order status: FILLED" if submitted_orders else "Order status: NO ORDER")
     return 0
 
 
