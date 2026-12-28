@@ -395,25 +395,25 @@ Day 15: add a general Strategy base class and registry.
 - `pytest` passed: 469 tests.
 - The installed `quantforge --help` and `quantforge backtest --help` commands worked; package metadata reports `0.0.2`.
 
-## Day 15: Strategy contract and registry
+##  Day 15: Strategy contract, registry, and CI fix
 
 **Built**
-- Added an abstract `Strategy` contract with an `on_market` handler that receives only the current `MarketEvent` and returns optional follow-up events.
-- Added `StrategyRegistry` to register named factories and create strategies. The built-in `buy_and_hold` factory now constructs the existing `BuyAndHold` implementation through this registry.
-- Updated the CLI to use the registry without changing its arguments or behavior.
-- Added tests for the abstract contract, engine-handler compatibility, valid and invalid registry operations, factory return validation, and buy-and-hold construction. Existing CLI integration tests remain green.
-- Updated the README and design docs to describe the implemented strategy contract and registry.
-
-**Design decisions**
-- Strategy handlers receive the current event only, not the Engine or a data source. Future history support must use an explicit cursor-safe interface.
-- Registry names use lowercase snake case; invalid and duplicate names raise `ValueError`, unknown names raise `KeyError`, and factories returning a non-Strategy raise `TypeError`.
-- Factory arguments are forwarded as keyword arguments.
+- Added an abstract `Strategy` contract with an `on_market` handler that receives the current `MarketEvent` and returns optional follow-up events.
+- Added `StrategyRegistry` under `quantforge.strategies`, registered `buy_and_hold`, and routed the CLI through the registry without changing its options.
+- Added tests for the strategy contract, registry validation and lookup, factory results, and existing BuyAndHold/CLI behavior.
+- Updated the README and design docs to describe the implemented strategy interface and registry.
 
 **What broke and how I fixed it**
-- A missing `OrderEvent` import after moving `BuyAndHold` to the base contract caused a `NameError`; focused tests caught it and the import was restored.
-- The CLI initially relied on the concrete strategy's `submitted` property; strict mypy caught that it is not part of the base contract. The CLI now checks the broker's recorded orders instead.
+- GitHub Actions failed at `mypy src`: a root-level `quantforge/registry.py` imported `quantforge.strategies.strategy`, but that strategy module was missing from the pushed commit.
+- Moved the registry into `quantforge/strategies/registry.py`, added `quantforge/strategies/strategy.py`, updated package exports, and made the CLI use the package registry.
+- The Node.js 20 deprecation notice in Actions was a warning, not the cause of the failure.
+
+**Design decisions**
+- Strategy handlers receive only the current event, not the Engine or underlying data source. Any future history access must use an explicit cursor-safe interface.
+- Registry names use lowercase snake case. Invalid or duplicate names raise `ValueError`; unknown names raise `KeyError`; factories returning non-Strategy objects raise `TypeError`.
+- Factory arguments are forwarded as keyword arguments.
 
 **Validation**
 - `ruff check .` passed.
 - `mypy src` passed.
-- `pytest` passed: 483 tests.
+- `pytest` passed: 469 tests.
