@@ -417,3 +417,25 @@ Day 15: add a general Strategy base class and registry.
 - `ruff check .` passed.
 - `mypy src` passed.
 - `pytest` passed: 469 tests.
+
+## Day 16: SMA crossover and safe strategy history
+
+**Built**
+- Added an immutable `StrategyContext` containing a defensive tuple of market events through the current bar.
+- Added `Engine.register_strategy()` to provide strategies with past-only history without exposing the engine or data handler.
+- Updated `BuyAndHold` to accept the new strategy context without changing its one-buy-on-first-bar behavior.
+- Added `SMACrossover` and registered it as `sma_crossover`.
+- The strategy uses close-price SMAs, waits for warm-up, buys on bullish crossings while flat, and sells held quantity on bearish crossings. It does not open short positions.
+- Preserved the existing next-bar fill behavior and CLI default strategy.
+
+**Design decisions**
+- A crossover needs both current and prior SMA values, requiring at least `slow_window + 1` closes.
+- Bullish crossover: prior fast <= prior slow and current fast > current slow.
+- Bearish crossover: prior fast >= prior slow and current fast < current slow.
+- Equal SMA values are treated as no crossover.
+- The strategy tracks intended flat/long state and emits no duplicate orders while already in the target state.
+
+**Validation**
+- `ruff check .` passed.
+- `mypy src` passed.
+- `pytest` passed: 504 tests.
