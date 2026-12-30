@@ -16,13 +16,16 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pandas as pd
 
 from quantforge.data.handler import DataHandler
 from quantforge.engine.queue import EVENT_TYPES, EventQueue
 from quantforge.events import Event, FillEvent, MarketEvent, OrderEvent, SignalEvent
+
+if TYPE_CHECKING:
+    from quantforge.strategies.strategy import Strategy
 
 #: Any of the four event classes. A handler receives one event of the type it was
 #: registered for and may return follow-up events (an iterable) or ``None``.
@@ -97,6 +100,31 @@ class Engine:
         if not callable(handler):
             raise TypeError(f"handler must be callable, got {type(handler).__name__}")
         self._handlers[event_type].append(handler)
+
+    def register_strategy(self, strategy: Strategy) -> None:
+        """Register a strategy with an immutable, current-bar history snapshot."""
+        from quantforge.strategies.strategy import Strategy, StrategyContext
+
+        if not isinstance(strategy, Strategy):
+            raise TypeError(f"strategy must be a Strategy, got {type(strategy).__name__}")
+
+        def handle_market(bar: MarketEvent) -> Iterable[Event] | None:
+            history = self.history()
+            snapshots = tuple(
+                MarketEvent(
+                    symbol=bar.symbol,
+                    timestamp=cast(pd.Timestamp, timestamp).to_pydatetime(),
+                    open=float(row["open"]),
+                    high=float(row["high"]),
+                    low=float(row["low"]),
+                    close=float(row["close"]),
+                    volume=float(row["volume"]),
+                )
+                for timestamp, row in history.iterrows()
+            )
+            return strategy.on_market(bar, StrategyContext(snapshots))
+
+        self.register(MarketEvent, handle_market)
 
     def history(self, n: int | None = None) -> pd.DataFrame:
         """Bars seen so far, up to and including the current bar.
